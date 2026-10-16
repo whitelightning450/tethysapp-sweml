@@ -1,41 +1,21 @@
 import datetime
+import io
 import json
-from pathlib import Path
+import logging
 import pandas as pd
 from tethys_sdk.layouts import MapLayout
 from tethys_sdk.routing import controller
 from django.contrib import messages
+from django.utils.html import escape
 from django.utils.safestring import mark_safe
 from .app import Sweml as app
 import geopandas as gpd
-from importlib import resources
 # Gizmos
 from tethys_sdk.gizmos import DatePicker, SelectInput
 
-# functions to load AWS data
-import boto3
-from botocore import UNSIGNED
-from botocore.client import Config
-import os
+from . import data_access as da
 
-BUCKET_NAME = "national-snow-model"
-
-csv_path = resources.files('tethysapp.sweml').joinpath('AWSaccessKeys.csv')
-
-if not os.path.exists(csv_path):
-    raise FileNotFoundError(f"File {csv_path} not found. Please check the path.")
-
-ACCESS = pd.read_csv(csv_path)
-
-SWEML_AWS_ACCESS_KEY_ID = os.environ.get('AWS_ACCESS_KEY_ID', ACCESS['Access key ID'][0])
-SWEML_AWS_SECRET_ACCESS_KEY = os.environ.get('AWS_SECRET_ACCESS_KEY', ACCESS['Secret access key'][0])
-
-SESSION = boto3.Session(
-    aws_access_key_id = SWEML_AWS_ACCESS_KEY_ID,
-    aws_secret_access_key = SWEML_AWS_SECRET_ACCESS_KEY,
-)
-
-s3 = SESSION.resource('s3')
+log = logging.getLogger(__name__)
 
 # Controller base configurations
 basemaps = [
@@ -66,6 +46,22 @@ class swe(MapLayout):
     template_name = "sweml/swe.html"
     show_legends = True
 
+    @staticmethod
+    def get_requested_date(request):
+        """
+        The date to show and load. An explicitly requested date is kept as entered (even if unavailable, so the
+        error is shown for the date the user chose). With no date, SWEMLv2.0 defaults to its newest available
+        date and every other model to today.
+        """
+        date = request.GET.get("date")
+        if date:
+            return date
+        if request.GET.get("model_id") == da.MODEL_V2:
+            latest = da.latest_available_date(da.V2_GEOJSON_PREFIX)
+            if latest:
+                return latest
+        return datetime.datetime.today().strftime('%Y-%m-%d')
+
     def get_context(self, request, *args, **kwargs):
         """
         Create context for the Map Layout view, with an override for the map extents based on date.
@@ -78,7 +74,7 @@ class swe(MapLayout):
             dict: modified context dictionary.
         """
 
-        initial_date = datetime.datetime.today().strftime('%Y-%m-%d')
+        initial_date = self.get_requested_date(request)
 
         date_picker = DatePicker(
             name="date",
@@ -92,6 +88,14 @@ class swe(MapLayout):
             initial=initial_date,
         )
 
+        # keep the dropdown on the model that is actually displayed after the form is submitted
+        model_labels = {
+            da.MODEL_V1: 'National Snow Model v1.0',
+            da.MODEL_REGIONAL_V1: 'Regional Snow Model v1.0',
+            da.MODEL_V2: 'National Snow Model v2.0',
+        }
+        selected_model_label = model_labels.get(request.GET.get("model_id"), model_labels[da.MODEL_V1])
+
         model_id = SelectInput(
             display_text='Select Model',
             name='model_id',
@@ -99,8 +103,9 @@ class swe(MapLayout):
             options=[
                 ('National Snow Model v1.0', 'SWEMLv1.0'),
                 ('Regional Snow Model v1.0', 'SWEML_regionalv1.0'),
+                ('National Snow Model v2.0', 'SWEMLv2.0'),
             ],
-            initial=['National Snow Model v1.0'],
+            initial=[selected_model_label],
             select2_options={
                 'placeholder': 'Select a model',
                 'allowClear': True
@@ -135,42 +140,29 @@ class swe(MapLayout):
         Add layers to the MapLayout and create associated layer group objects.
         """
 
+        layer_groups = []
         try:
             # http request for user inputs
-            model_id = request.GET.get("model_id")
-            if model_id == "SWEML_regionalv1.0":
-                region_id = request.GET.get("region_id")
-            date = request.GET.get("date")
+            model_id = request.GET.get("model_id") or da.MODEL_V1
+            region_id = request.GET.get("region_id")
+            date = self.get_requested_date(request)
 
-            if not date:
-                date = datetime.datetime.today().strftime('%Y-%m-%d')
+            file_path, layer_name = da.geojson_location(model_id, date, region_id)
+            swe_geojson = da.read_geojson(file_path)
 
-            # set AWS path for GeoJSON files
-            if model_id == "SWEMLv1.0":
-                s3_geojson_directory = "Neural_Network/Hold_Out_Year/Daily/GeoJSON"
-                layer_name = "SWE"
+            if model_id == da.MODEL_V2:
+                # V2 files are used exactly as published; no values are rewritten.
+                display_name = "SWEMLv2.0 SWE"
             else:
-                if int(date[5:7]) < 10:
-                    year = int(date[0:4]) - 1
-                else:
-                    year = date[0:4]
-                s3_geojson_directory = f"SWEMLv1Regional/{region_id}/{year}/Data/GeoJSON"
-                layer_name = f"SWE_{region_id}"
+                # this is to get the rounded SWE values
+                gdf = gpd.GeoDataFrame.from_features(swe_geojson["features"])
+                gdf["SWE"] = gdf["SWE"].round(3)
+                gdf["x"] = gdf["x"].round(3)
+                gdf["y"] = gdf["y"].round(3)
 
-            file = f"SWE_{date}.geojson"
-            file_path = f"{s3_geojson_directory}/{file}"
-            file_object = s3.Object(BUCKET_NAME, file_path)
-            file_content = file_object.get()["Body"].read().decode("utf-8")
-            swe_geojson = json.loads(file_content)
-
-            # this is to get the rounded SWE values
-            gdf = gpd.GeoDataFrame.from_features(swe_geojson["features"])
-            gdf["SWE"] = gdf["SWE"].round(3)
-            gdf["x"] = gdf["x"].round(3)
-            gdf["y"] = gdf["y"].round(3)
-
-            # convert back to geojson
-            swe_geojson = json.loads(gdf.to_json())
+                # convert back to geojson
+                swe_geojson = json.loads(gdf.to_json())
+                display_name = "SWE 1-km"
 
             swe_layer = self.build_geojson_layer(
                 geojson=swe_geojson,
@@ -187,7 +179,7 @@ class swe(MapLayout):
             layer_groups = [
                 self.build_layer_group(
                     id="sweml",
-                    display_name="SWE 1-km",
+                    display_name=display_name,
                     layer_control="checkbox",  # 'checkbox' or 'radio'
                     layers=[
                         swe_layer,
@@ -195,10 +187,22 @@ class swe(MapLayout):
                 )
             ]
 
-        except:
-            layer_groups = []
-            messages.error(request, mark_safe("SWE prediction not available for selected date. <br/> Select a "
-                                              "different date"))
+        except da.InvalidRequest as e:
+            messages.error(request, escape(str(e)))
+        except da.DataUnavailable as e:
+            log.warning("SWE data not found: %s", e)
+            message = "SWE prediction not available for selected date. <br/> Select a different date"
+            if request.GET.get("model_id") == da.MODEL_V2:
+                dates = da.list_available_dates(da.V2_GEOJSON_PREFIX)
+                if dates:
+                    message += "<br/>SWEMLv2.0 dates available: " + ", ".join(dates)
+            messages.error(request, mark_safe(message))
+        except da.DataAccessError as e:
+            log.error("SWE data access failed: %s", e)
+            messages.error(request, da.ACCESS_ERROR_MESSAGE)
+        except da.DataFormatError as e:
+            log.error("SWE data has an unexpected format: %s", e)
+            messages.error(request, "The SWE data for the selected date has an unexpected format.")
 
         return layer_groups
 
@@ -239,13 +243,19 @@ class swe(MapLayout):
             start_date = pd.to_datetime(datetime.date(date.year - 1, 10, 1))
             end_date = pd.to_datetime(datetime.date(date.year, 9, 30))
 
+        if layer_name == da.V2_LAYER_NAME:
+            # The SWEMLv2.0 bucket prefixes contain daily map GeoJSON only; there is no per-point time-series
+            # object for V2, so no plot is built (and V1 data is never substituted).
+            return (f"No point time series is available for SWEMLv2.0 at Lat: {y:.3f} Lon: {x:.3f}", [],
+                    {"yaxis": {"title": "SWE"}})
+
         # SWE
         if "SWE" in layer_name:
             layout = {"yaxis": {"title": "SWE 1-km in inches"}}
 
             # S3 path for csv files
-            if layer_name == "SWE":
-                csv_directory = "Neural_Network/Hold_Out_Year/Daily/csv"
+            if layer_name == da.V1_LAYER_NAME:
+                csv_directory = da.V1_CSV_PREFIX
             else:
                 region_id = layer_name[4:]
                 year = start_date.year
@@ -253,17 +263,19 @@ class swe(MapLayout):
 
             file = f"swe_1000m_{y:.3f}_{x:.3f}.csv"
             file_path = f"{csv_directory}/{file}"
-            file_object = s3.Object(BUCKET_NAME, file_path)
-            file_content = file_object.get()["Body"]
-
-            if not file_content:
-                print(f"WARNING: no such file {file_path}")
-                return f"No Data Found for SWE at Lat: {y:.3f} Lon: {x:.3f}", [], layout
+            try:
+                file_content = io.BytesIO(da.read_object_bytes(file_path))
+            except da.DataUnavailable as e:
+                log.warning("No point time series: %s", e)
+                return da.point_failure_title(e, y, x), [], layout
+            except da.DataAccessError as e:
+                log.error("Point time series access failed: %s", e)
+                return da.point_failure_title(e, y, x), [], layout
 
             # Parse with Pandas
             df = pd.read_csv(file_content)
             df.date = pd.to_datetime(df.date)
-            if layer_name == "SWE":
+            if layer_name == da.V1_LAYER_NAME:
                 mask = (df["date"] > start_date) & (df["date"] <= end_date)
                 df = df.loc[mask]
             time_col = df.iloc[:, 0]

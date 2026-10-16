@@ -31,10 +31,12 @@ $(function() { // Wait for the page to load
     var layers = map.getLayers();
 
     var swe_layer;
+    var is_v2 = false;
     layers.forEach(layer => {
         if ("tethys_data" in layer){
             if (layer.tethys_data.layer_name.includes("SWE")) {
                 swe_layer = layer;
+                is_v2 = layer.tethys_data.layer_name.includes("SWEMLv2.0");
             }
         }
     });
@@ -53,7 +55,7 @@ $(function() { // Wait for the page to load
         }
     
         // Call the function to create the legend
-        createLegend();
+        createLegend(is_v2);
     }
 
 });
@@ -62,17 +64,19 @@ function setFeatureColor(feature) {
     
     let swe = feature.get('SWE');
 
-    let key = Math.floor(swe / 3) * 3 + 3;
+    // values above the top of the legend (60) use the top color instead of an undefined fill
+    let key = Math.min(Math.floor(swe / 3) * 3 + 3, 60);
     return color_dict[key];
 }
 
-function createLegend() {
+function createLegend(is_v2) {
     // Create legend container
     let legendDiv = document.getElementById('legend');
 
     // Add title to legend
     let legendTitle = document.createElement('div');
-    legendTitle.innerHTML = 'Snow Water Equivalent (SWE)';
+    // SWEMLv2.0 units are not confirmed, so no unit is claimed for it
+    legendTitle.innerHTML = is_v2 ? 'Snow Water Equivalent (SWE), units to be confirmed' : 'Snow Water Equivalent (SWE)';
     legendTitle.id = 'legend-title';
     legendDiv.appendChild(legendTitle);
 
@@ -90,7 +94,7 @@ function createLegend() {
     let labelValues = [0, 10, 20, 30, 40, 50, 60]; // Adjust label positions as needed
     for (let value of labelValues) {
         let label = document.createElement('div');
-        label.innerText = `${value} in`;
+        label.innerText = is_v2 ? `${value}` : `${value} in`;
         labelsDiv.appendChild(label);
     }
 
