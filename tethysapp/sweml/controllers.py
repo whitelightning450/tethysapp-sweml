@@ -91,9 +91,9 @@ class swe(MapLayout):
 
         # keep the dropdown on the model that is actually displayed after the form is submitted
         model_labels = {
-            da.MODEL_V1: 'National Snow Model v1.0',
+            da.MODEL_V1: 'SWEMLv1',
             da.MODEL_REGIONAL_V1: 'Regional Snow Model v1.0',
-            da.MODEL_V2: 'National Snow Model v2.0',
+            da.MODEL_V2: 'SWEMLv2',
         }
         selected_model_label = model_labels.get(request.GET.get("model_id"), model_labels[da.MODEL_V1])
 
@@ -102,9 +102,9 @@ class swe(MapLayout):
             name='model_id',
             multiple=False,
             options=[
-                ('National Snow Model v1.0', 'SWEMLv1.0'),
+                ('SWEMLv1', 'SWEMLv1.0'),
                 ('Regional Snow Model v1.0', 'SWEML_regionalv1.0'),
-                ('National Snow Model v2.0', 'SWEMLv2.0'),
+                ('SWEMLv2', 'SWEMLv2.0'),
             ],
             initial=[selected_model_label],
             select2_options={
