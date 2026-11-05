@@ -15,6 +15,7 @@ import geopandas as gpd
 from tethys_sdk.gizmos import DatePicker, SelectInput
 
 from . import data_access as da
+from . import ensemble_source as ens_source
 
 log = logging.getLogger(__name__)
 
@@ -251,8 +252,19 @@ class swe(MapLayout):
             end_date = pd.to_datetime(datetime.date(date.year, 9, 30))
 
         if layer_name == da.V2_LAYER_NAME:
-            # The SWEMLv2.0 bucket prefixes contain daily map GeoJSON only; there is no per-point time-series
-            # object for V2, so no plot is built (and V1 data is never substituted).
+            # V2 buckets hold daily map GeoJSON only. A per-cell ensemble comes solely from the development-only
+            # member files named by server environment variables; otherwise no plot is built (V1 is never substituted).
+            try:
+                sources = ens_source.configured_sources(settings.DEBUG)
+                if sources:
+                    return ens_source.plot_for_geoid(sources, str(feature_props.get("geoid", "")))
+            except ens_source.NoSampleData as e:
+                log.warning("No SWEMLv2 sample data: %s", e)
+                return ("No verified SWEMLv2 ensemble sample is available for this cell "
+                        f"(Lat: {y:.3f} Lon: {x:.3f})", [], {"yaxis": {"title": "SWE"}})
+            except ens_source.SourceError as e:
+                log.error("SWEMLv2 ensemble source problem: %s", e)
+                return "The SWEMLv2 ensemble sample data could not be used.", [], {"yaxis": {"title": "SWE"}}
             return (f"No point time series is available for SWEMLv2.0 at Lat: {y:.3f} Lon: {x:.3f}", [],
                     {"yaxis": {"title": "SWE"}})
 
