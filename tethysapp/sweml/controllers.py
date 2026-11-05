@@ -5,6 +5,7 @@ import logging
 import pandas as pd
 from tethys_sdk.layouts import MapLayout
 from tethys_sdk.routing import controller
+from django.conf import settings
 from django.contrib import messages
 from django.utils.html import escape
 from django.utils.safestring import mark_safe
@@ -148,7 +149,13 @@ class swe(MapLayout):
             date = self.get_requested_date(request)
 
             file_path, layer_name = da.geojson_location(model_id, date, region_id)
-            swe_geojson = da.read_geojson(file_path)
+            local = da.dev_local_v2_file(settings.DEBUG) if model_id == da.MODEL_V2 else None
+            if local and local[1] == date:
+                log.warning("Using local development SWEMLv2.0 file %s for %s", local[0].name, date)
+                swe_geojson = da.read_local_geojson(local[0])
+                messages.info(request, f"Development mode: SWEMLv2.0 {date} is read from a local file, not S3.")
+            else:
+                swe_geojson = da.read_geojson(file_path)
 
             if model_id == da.MODEL_V2:
                 # V2 files are used exactly as published; no values are rewritten.

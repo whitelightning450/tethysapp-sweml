@@ -135,17 +135,54 @@ def read_object_bytes(key):
         raise _client_error(e, key)
 
 
-def read_geojson(key):
-    """Download and validate a daily SWE GeoJSON. The data is returned unmodified."""
-    data = json.loads(read_object_bytes(key).decode("utf-8"))
+def _validate_geojson(data, label):
     features = data.get("features") if isinstance(data, dict) else None
     if data.get("type") != "FeatureCollection" or not features:
-        raise DataFormatError(f"{key} is not a non-empty FeatureCollection.")
+        raise DataFormatError(f"{label} is not a non-empty FeatureCollection.")
     props = features[0].get("properties") or {}
     missing = [p for p in REQUIRED_PROPERTIES if p not in props]
     if missing:
-        raise DataFormatError(f"{key} features are missing properties: {', '.join(missing)}")
+        raise DataFormatError(f"{label} features are missing properties: {', '.join(missing)}")
     return data
+
+
+def read_geojson(key):
+    """Download and validate a daily SWE GeoJSON. The data is returned unmodified."""
+    data = json.loads(read_object_bytes(key).decode("utf-8"))
+    return _validate_geojson(data, key)
+
+
+# Development-only override: SWEML_DEV_LOCAL_V2_GEOJSON names ONE absolute local file (kept outside the repository)
+# that is served instead of S3 for SWEMLv2.0 and only for the date in its filename (SWE_<YYYY-MM-DD>*.geojson).
+# The path comes from the server's environment, never from a request, and callers must also pass debug=True.
+DEV_LOCAL_V2_ENV = "SWEML_DEV_LOCAL_V2_GEOJSON"
+_LOCAL_NAME_RE = re.compile(r"^SWE_(\d{4}-\d{2}-\d{2})(?:_[A-Za-z0-9._-]+)?\.geojson$")
+
+
+def dev_local_v2_file(debug):
+    """Return (path, date) of the configured local V2 file, None if unset/disabled; raise DataFormatError if bad."""
+    configured = os.environ.get(DEV_LOCAL_V2_ENV)
+    if not configured or not debug:
+        return None
+    path = Path(configured)
+    match = _LOCAL_NAME_RE.match(path.name)
+    if not path.is_absolute() or not match:
+        raise DataFormatError(f"{DEV_LOCAL_V2_ENV} must be an absolute path to a SWE_<YYYY-MM-DD>*.geojson file.")
+    if path.is_symlink() or not path.is_file():
+        raise DataFormatError(f"{DEV_LOCAL_V2_ENV} does not point to a regular file.")
+    package_root = Path(__file__).resolve().parent.parent.parent
+    if package_root in path.resolve().parents:
+        raise DataFormatError(f"{DEV_LOCAL_V2_ENV} must point outside the repository.")
+    return path, parse_date(match.group(1))
+
+
+def read_local_geojson(path):
+    """Read and validate a local development GeoJSON. The data is returned unmodified."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise DataFormatError(f"Local GeoJSON could not be read: {type(e).__name__}")
+    return _validate_geojson(data, Path(path).name)
 
 
 def list_available_dates(prefix, max_keys=1000):
