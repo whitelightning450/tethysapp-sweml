@@ -134,3 +134,71 @@ def test_model_dropdown_labels_changed_but_identifiers_preserved():
     labels = dict(re.findall(r"da\.(MODEL_\w+): '([^']+)'", src))
     options = re.findall(r"\('([^']+)', '(SWEML[^']+)'\)", src)
     assert {l for l, _ in options} == set(labels.values())
+
+
+# ---- adapter for the reported long member schema (SYNTHETIC rows; invented values) ----
+
+def long_rows(n_members=12, days=("2025-10-01", "2025-10-02"), cell="c1", **overrides):
+    rows = [{"cell_id": cell, "date": d, "hoo_year": 2013 + m, "swe_cm": float(m + i), "units": "cm",
+             "run_id": "synthetic", "pipeline_ver": "v0"} for i, d in enumerate(days) for m in range(n_members)]
+    return pd.DataFrame(rows).assign(**overrides)
+
+
+def test_long_to_wide_shape_and_values():
+    wide, meta = en.members_long_to_wide(long_rows(), expected_members=12, cell_id="c1")
+    assert wide.shape == (2, 12) and wide.columns[0] == "HOO 2013" and wide.columns[-1] == "HOO 2024"
+    assert wide.iloc[0].tolist() == [float(m) for m in range(12)]
+    assert meta["members_present"] == 12 and meta["run_id"] == "synthetic"
+
+
+@pytest.mark.parametrize("make", [
+    lambda: long_rows().drop(columns=["units"]),
+    lambda: long_rows().iloc[0:0],
+    lambda: pd.concat([long_rows(cell="c1"), long_rows(cell="c2")]),
+    lambda: long_rows(units="in"),
+    lambda: pd.concat([long_rows(), long_rows().assign(run_id="other")]),
+    lambda: pd.concat([long_rows(), long_rows().iloc[:1]]),
+    lambda: long_rows(n_members=13),
+])
+def test_long_to_wide_refuses_bad_tables(make):
+    with pytest.raises(en.EnsembleDataError):
+        en.members_long_to_wide(make(), expected_members=12)
+
+
+def test_wrong_requested_cell_refused():
+    with pytest.raises(en.EnsembleDataError):
+        en.members_long_to_wide(long_rows(cell="c1"), cell_id="c2")
+
+
+def test_partial_members_are_kept_not_filled():
+    rows = long_rows()
+    rows = rows[~((rows.date == "2025-10-02") & (rows.hoo_year > 2015))]
+    wide, meta = en.members_long_to_wide(rows)
+    assert wide.shape == (2, 12) and wide.loc["2025-10-02"].notna().sum() == 3
+    assert not (wide.fillna(-1) == 0).iloc[1, 3:].any()  # absent members are NaN, never zero
+
+
+def test_unit_conversion_is_explicit_and_exact():
+    wide, _ = en.members_long_to_wide(long_rows())
+    assert en.convert_swe(wide, "cm") is wide
+    assert en.convert_swe(wide, "inches").iloc[0, 11] == pytest.approx(11 / 2.54)
+    with pytest.raises(en.EnsembleDataError):
+        en.convert_swe(wide, "feet")
+
+
+def test_incomplete_dates_flagged_and_count_shown():
+    rows = long_rows(days=("2025-10-01", "2025-10-02", "2025-10-03"))
+    rows = rows[~((rows.date == "2025-10-02") & (rows.hoo_year > 2015))]
+    wide, _ = en.members_long_to_wide(rows)
+    data, layout, summary = en.build_ensemble_traces(wide, START, END, expected_members=12, units="cm")
+    assert summary["incomplete_days"] == ["2025-10-02"] and summary["days_with_all_models"] == 2
+    marker = data[-1]
+    assert marker["mode"] == "markers" and marker["x"] == ["2025-10-02"] and marker["customdata"] == [3]
+    assert "12 models" in layout["annotations"][0]["text"] and layout["yaxis"]["title"] == "SWE (cm)"
+    json.dumps(data)
+
+
+def test_complete_ensemble_has_no_incomplete_marker():
+    wide, _ = en.members_long_to_wide(long_rows())
+    data, _, summary = en.build_ensemble_traces(wide, START, END, expected_members=12)
+    assert summary["incomplete_days"] == [] and all(d["mode"] == "lines" for d in data)
