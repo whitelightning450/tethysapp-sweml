@@ -15,6 +15,7 @@ requirements:
       - pandas
       - geopandas
       - boto3
+      - pyarrow  # read_parquet in native_timeseries.py (experimental Utah time series)
 
   pip:
 
