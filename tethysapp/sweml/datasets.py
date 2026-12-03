@@ -44,6 +44,14 @@ def _outside_repository(text):
     return path
 
 
+def _in_data_root(text, data_root):
+    """Data must sit in the registry's own folder (the approved data directory), so an entry cannot point elsewhere."""
+    path = _outside_repository(text)
+    if data_root not in path.resolve().parents:
+        raise DatasetError("data must be inside the registry's folder")
+    return path
+
+
 @lru_cache(maxsize=8)
 def _check_file(path, mtime_ns, size, sha256, date, cell_count, member_count):
     """Checksum and feature checks, repeated only when the file or the declared values change."""
@@ -68,7 +76,7 @@ def _check_file(path, mtime_ns, size, sha256, date, cell_count, member_count):
                 raise DatasetError(f"a cell has no {field} field")
 
 
-def _validate(entry):
+def _validate(entry, data_root):
     missing = [k for k in REQUIRED if entry.get(k) in (None, "", [])]
     if missing:
         raise DatasetError(f"missing {', '.join(missing)}")
@@ -82,12 +90,12 @@ def _validate(entry):
     if not isinstance(members, list) or len(set(map(str, members))) != len(members):
         raise DatasetError("members must be a list of distinct identities")
     date = da.parse_date(entry["date"])
-    path = _outside_repository(entry["geojson"])
+    path = _in_data_root(entry["geojson"], data_root)
     stat = path.stat()
     _check_file(str(path), stat.st_mtime_ns, stat.st_size, entry["sha256"], date, entry["cell_count"], len(members))
     series = entry.get("timeseries")
     return {"dataset_id": str(entry["dataset_id"]), "date": date, "geojson": path, "members": len(members),
-            "timeseries": _outside_repository(series) if series else None}
+            "timeseries": _in_data_root(series, data_root) if series else None}
 
 
 def load_datasets():
@@ -96,17 +104,19 @@ def load_datasets():
     if not configured:
         return {}
     try:
-        entries = json.loads(_outside_repository(configured).read_text(encoding="utf-8"))["datasets"]
+        registry = _outside_repository(configured)
+        entries = json.loads(registry.read_text(encoding="utf-8"))["datasets"]
         assert isinstance(entries, list)
     except (DatasetError, OSError, ValueError, KeyError, TypeError, AssertionError) as e:
         log.error("Dataset registry cannot be used: %s", e)
         return {}
-    found = {}
+    found, identifiers = {}, set()
     for number, entry in enumerate(entries):
         try:
-            dataset = _validate(entry)
-            if dataset["date"] in found:
-                raise DatasetError("a second dataset for the same date")
+            dataset = _validate(entry, registry.resolve().parent)
+            if dataset["date"] in found or dataset["dataset_id"] in identifiers:
+                raise DatasetError("a second dataset with the same date or dataset_id")
+            identifiers.add(dataset["dataset_id"])
             found[dataset["date"]] = dataset
         except (DatasetError, da.DataFormatError, da.InvalidRequest, OSError, ValueError, TypeError, AttributeError) as e:
             log.error("Dataset entry %d is not served: %s", number, e)

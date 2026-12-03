@@ -35,6 +35,11 @@ min_zoom = 1
 MODEL_OUTPUT_FOLDER_NAME = "swe"
 
 
+# Native-cell fields no view reads (constant text and a standard deviation). Tethys writes the layer into the page twice,
+# so they are left out of the browser copy; the source file and every SWE value are unchanged.
+NATIVE_UNUSED_PROPERTIES = ("model", "grid", "viirs_policy", "swe_cm_std")
+
+
 @controller(name="sweml", app_workspace=True)
 class swe(MapLayout):
     app = app
@@ -213,6 +218,9 @@ class swe(MapLayout):
             if model_id == da.MODEL_UTAH_NWM:
                 # published values are used exactly as exported; native string ids are preserved
                 swe_geojson = da.read_local_native_geojson(dataset["geojson"])
+                for feature in swe_geojson["features"]:
+                    for key in NATIVE_UNUSED_PROPERTIES:
+                        feature["properties"].pop(key, None)
                 # the experimental/one-date disclosure is shown in the sidebar panel, not in a banner over the popup
             elif local and local[1] == date:
                 log.warning("Using local development SWEMLv2.0 file %s for %s", local[0].name, date)

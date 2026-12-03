@@ -2,7 +2,8 @@
 
 Set `SWEML_DATASET_REGISTRY` to a registry file to serve approved Utah native NWM 1-km datasets read-only.
 Unset (the default), nothing changes. When set, only these datasets are served, S3 is never read, and DEBUG is
-not needed. The registry and data files must be outside the repository. A failing entry is skipped and logged.
+not needed. The registry and data files must be outside the repository, and every data path must be inside the folder that
+holds the registry. `dataset_id` and `date` must each be unique. Visitors choose by date; they cannot name a file. A failing entry is skipped and logged.
 A date with no accepted dataset shows "not available"; another date's data is never substituted.
 
 ```json

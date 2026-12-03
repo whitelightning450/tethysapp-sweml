@@ -95,3 +95,32 @@ def test_public_mode_rejects_every_non_utah_plot(tmp_path, registry, layer):
     title, series, _ = controllers.swe().get_plot_for_layer_feature(
         None, layer, "1", {"popup_title": "2013-03-05"}, {"x": -111.0, "y": 40.0, "geoid": "0"}, None)
     assert series == [] and title == "The plot request for this cell is not valid."
+
+
+def test_data_outside_the_registry_folder_or_a_reused_id_is_not_served(tmp_path, monkeypatch):
+    approved = tmp_path / "approved"
+    approved.mkdir()
+    good, outside = entry(approved), entry(tmp_path, "2026-11-17")
+    twin = {**entry(approved, "2026-11-18"), "dataset_id": good["dataset_id"]}
+    path = approved / "registry.json"
+    path.write_text(json.dumps({"datasets": [good, outside, twin]}))
+    monkeypatch.setenv(datasets.REGISTRY_ENV, str(path))
+    assert list(datasets.load_datasets()) == ["2013-03-05"]
+
+
+def test_unused_native_fields_are_not_sent_and_values_are_unchanged(tmp_path, registry, monkeypatch):
+    item = entry(tmp_path)
+    data = json.loads(open(item["geojson"]).read())
+    for feature in data["features"]:
+        feature["properties"].update(model="m", grid="g", viirs_policy="p", swe_cm_std=2.5)
+    open(item["geojson"], "w").write(json.dumps(data))
+    item["sha256"] = hashlib.sha256(open(item["geojson"], "rb").read()).hexdigest()
+    registry(item)
+    sent = []
+    monkeypatch.setattr(controllers.swe, "build_geojson_layer", lambda self, **kwargs: sent.append(kwargs["geojson"]))
+    monkeypatch.setattr(controllers.swe, "build_layer_group", lambda self, **kwargs: kwargs)
+    controllers.swe().compose_layers(RequestFactory().get("/", {"model_id": UTAH, "date": "2013-03-05"}), None, None)
+    props = sent[0]["features"][0]["properties"]
+    assert not set(controllers.NATIVE_UNUSED_PROPERTIES) & set(props)
+    assert {k: props[k] for k in datasets.UNITS} == {k: 1.0 for k in datasets.UNITS}
+    assert json.loads(open(item["geojson"]).read()) == data  # the source file is untouched
