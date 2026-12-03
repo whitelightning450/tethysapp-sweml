@@ -71,3 +71,28 @@
   #legend, #legend.legend-native { left: 8px; right: 8px; transform: none; }
   #legend-color-ramp { width: 100%; }
 }
+
+/* small screens: a popup anchored to its cell opens partly or wholly off-screen, so dock it instead */
+@media (max-width: 600px), (max-height: 500px) {
+  .ol-overlay-container:has(#properties-popup-content) {
+    position: fixed !important; transform: none !important; left: 8px !important; right: 8px !important; top: 128px !important;
+  }
+  .ol-overlay-container:has(#properties-popup-content) .ol-popup { position: static; width: auto; min-width: 0; }
+  .ol-overlay-container:has(#properties-popup-content) .ol-popup::before,
+  .ol-overlay-container:has(#properties-popup-content) .ol-popup::after { display: none; }
+  #properties-popup-content { width: auto; max-height: calc(100vh - 180px); overflow-y: auto; }
+}
+/* phone held sideways: popup on the right, date label to its left */
+@media (max-height: 500px) {
+  .ol-overlay-container:has(#properties-popup-content) { left: auto !important; width: 350px; top: 56px !important; }
+  #properties-popup-content { max-height: calc(100vh - 100px); }
+  #native-date-badge {
+    display: block; position: fixed; top: 58px; left: 108px; max-width: 260px; z-index: 900; padding: 4px 8px;
+    background: rgba(255, 255, 255, 0.92); border: 1px solid #333; font-size: 12px; font-weight: bold; text-align: center;
+  }
+}
+/* the docked popup (and its close button) must sit above the legend and map buttons while it is open */
+@media (max-width: 600px), (max-height: 500px) {
+  .ol-overlaycontainer-stopevent { z-index: 1001 !important; }
+  .ol-overlay-container:has(#properties-popup-content) { z-index: 5 !important; }
+}
