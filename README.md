@@ -44,6 +44,9 @@ The following are ignored unless Tethys `DEBUG` is on. Files stay outside the re
 
 Set `DEBUG` to false on any shared or public server. Tethys defaults it to true.
 
+`SWEML_DATASET_REGISTRY` (not DEBUG-dependent) switches to a read-only public mode that serves only approved Utah
+datasets; see [docs/dataset-registry.md](docs/dataset-registry.md). A date without a registered dataset is reported as unavailable.
+
 ## Units and limitations
 
 - Utah map values are inches (`swe_cm_mean / 2.54`); the file also carries centimetres. Utah plots are in centimetres.

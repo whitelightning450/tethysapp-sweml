@@ -35,7 +35,7 @@
   <div id="native-utah-panel" style="margin-top:10px">
     {% if native_plot_nav %}
     <p style="margin-bottom:4px"><strong>Explore SWE Over Time</strong><br>
-       <small>Four example cells (orange rings on the map) have predictions on several 2013 dates. Pick one, then click Plot.</small></p>
+       <small>Example cells (orange rings on the map) have predictions on several sampled dates. Pick one, then click Plot.</small></p>
     <div id="native-time-buttons"></div>
     <p id="native-time-status" style="margin-top:4px"></p>
     {{ native_plot_nav|json_script:"native-plot-nav" }}
@@ -52,8 +52,8 @@
     </select>
     <div style="margin-top:10px">
     <p><strong>Utah snow water equivalent (SWE), 1-km cells, {{ native_date }} (experimental).</strong><br>
-       Historical machine-learning estimates from 12 models. Select a 1-km cell to explore how much water is stored in
-       the snowpack. This is not a current snow measurement, and the data is read from a local development file.</p>
+       Historical machine-learning estimates from {{ native_members }} models. Select a 1-km cell to explore how much water is stored in
+       the snowpack. This is not a current snow measurement{% if not public_mode %}, and the data is read from a local development file{% endif %}.</p>
     <p>Cells without a prediction are not drawn; excluded cells are not necessarily snow-free. Model spread is disagreement among the
        models, not a confidence interval.</p>
     </div>

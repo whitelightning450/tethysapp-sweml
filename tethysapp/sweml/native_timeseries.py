@@ -50,11 +50,16 @@ def _sha256(path):
     return h.hexdigest()
 
 
-def _directory(debug):
-    configured = os.environ.get(TIMESERIES_ENV)
-    if not configured or not debug:
-        return None
-    path = Path(configured)
+def _directory(debug, dataset=None):
+    if dataset is not None:  # public mode: only the approved dataset's own package, whatever DEBUG is
+        if not dataset.get("timeseries"):
+            return None
+        path = Path(dataset["timeseries"])
+    else:
+        configured = os.environ.get(TIMESERIES_ENV)
+        if not configured or not debug:
+            return None
+        path = Path(configured)
     if not path.is_absolute() or path.is_symlink() or not path.is_dir():
         raise SourceError(f"{TIMESERIES_ENV} must be an absolute path to a regular directory.")
     package_root = Path(__file__).resolve().parent.parent.parent
@@ -120,34 +125,38 @@ def _load(directory, signature):
             "cells": [str(c) for c in cells], "coords": coords}
 
 
-def _package(debug):
-    directory = _directory(debug)
+def _package(debug, dataset=None):
+    directory = _directory(debug, dataset)
     if directory is None:
         return None
     signature = tuple((n, (directory / n).stat().st_mtime_ns) for n in (MEMBERS_FILE, SUMMARY_FILE, ELIGIBILITY_FILE, MANIFEST_FILE)
                       if (directory / n).exists())
     package = _load(str(directory), signature)
     # a series belongs to the map only if the map's date is one the package sampled; other products get no plots
-    native = da.utah_nwm_available(debug)
-    return None if native and native[1] not in package["schedule"] else package
+    if dataset is not None:
+        date = dataset["date"]
+    else:
+        native = da.utah_nwm_available(debug)
+        date = native[1] if native else None
+    return None if date and date not in package["schedule"] else package
 
 
-def supported_cells(debug):
+def supported_cells(debug, dataset=None):
     """Native ids that have a validated sampled series: [] when disabled or the package cannot be used."""
     try:
-        package = _package(debug)
+        package = _package(debug, dataset)
     except SourceError:
         return []
     return sorted(set(package["members"]["cell_id"])) if package else []
 
 
-def navigation_cells(debug):
+def navigation_cells(debug, dataset=None):
     """
     [{id, label, lat, lon, available, sampled}] for the supported cells, in display order: coordinates from the summary,
     `available` = sampled dates with a prediction, `sampled` = planned dates. [] when disabled or the package is unusable.
     """
     try:
-        package = _package(debug)
+        package = _package(debug, dataset)
     except SourceError:
         return []
     if not package:
@@ -160,11 +169,11 @@ def navigation_cells(debug):
             for c in cells]
 
 
-def plot_for_cell(debug, native_id):
+def plot_for_cell(debug, native_id, dataset=None):
     """(title, data, layout) for one supported native cell. Raises NoSampleData (unsupported) or SourceError."""
     if not isinstance(native_id, str) or not NATIVE_ID_RE.match(native_id):
         raise NoSampleData("Not a native NWM cell id.")
-    package = _package(debug)
+    package = _package(debug, dataset)
     if package is None:
         raise NoSampleData("Native time series are not configured.")
     rows = package["members"].loc[package["members"]["cell_id"] == native_id]

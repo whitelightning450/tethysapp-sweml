@@ -14,6 +14,7 @@ import geopandas as gpd
 from tethys_sdk.gizmos import DatePicker, SelectInput, MVView
 
 from . import data_access as da
+from . import datasets
 from . import ensemble_source as ens_source
 from . import native_timeseries as native_ts
 
@@ -49,19 +50,24 @@ class swe(MapLayout):
     show_legends = True
 
     @staticmethod
+    def get_model_id(request):
+        """Public mode serves only the approved Utah datasets, so it is also the default there."""
+        return request.GET.get("model_id") or (da.MODEL_UTAH_NWM if datasets.public_mode() else da.MODEL_V1)
+
+    @staticmethod
     def get_requested_date(request):
         """
         The date to show and load. An explicitly requested date is kept as entered (even if unavailable, so the
         error is shown for the date the user chose). With no date, SWEMLv2.0 defaults to its newest available
         date and every other model to today.
         """
-        if request.GET.get("model_id") == da.MODEL_UTAH_NWM:
-            native = da.utah_nwm_available(settings.DEBUG)
-            if native:
-                return native[1]  # the one-date product: only its own date is available
         date = request.GET.get("date")
         if date:
             return date
+        if datasets.public_mode() or swe.get_model_id(request) == da.MODEL_UTAH_NWM:  # public mode never lists S3
+            dates = sorted(datasets.utah_datasets(settings.DEBUG))
+            if dates:
+                return dates[-1]
         if request.GET.get("model_id") == da.MODEL_V2:
             latest = da.latest_available_date(da.V2_GEOJSON_PREFIX)
             if latest:
@@ -81,6 +87,9 @@ class swe(MapLayout):
         """
 
         initial_date = self.get_requested_date(request)
+        utah = datasets.utah_datasets(settings.DEBUG)
+        is_utah = self.get_model_id(request) == da.MODEL_UTAH_NWM
+        dataset = utah.get(initial_date) if is_utah else None  # exact date only: never another date's data
 
         date_picker = DatePicker(
             name="date",
@@ -101,14 +110,16 @@ class swe(MapLayout):
             da.MODEL_V2: 'SWEMLv2',
             da.MODEL_UTAH_NWM: da.UTAH_NWM_LABEL,
         }
-        selected_model_label = model_labels.get(request.GET.get("model_id"), model_labels[da.MODEL_V1])
+        selected_model_label = model_labels.get(self.get_model_id(request), model_labels[da.MODEL_V1])
 
         model_options = [
             ('SWEMLv1', 'SWEMLv1.0'),
             ('Regional Snow Model v1.0', 'SWEML_regionalv1.0'),
             ('SWEMLv2', 'SWEMLv2.0'),
         ]
-        if da.utah_nwm_available(settings.DEBUG):  # development-only experimental product
+        if datasets.public_mode():
+            model_options = []
+        if utah or datasets.public_mode():  # experimental product
             model_options.append((da.UTAH_NWM_LABEL, da.MODEL_UTAH_NWM))
 
         model_id = SelectInput(
@@ -140,21 +151,27 @@ class swe(MapLayout):
         # Call Super
         context = super().get_context(request, *args, **kwargs)
 
-        if request.GET.get("model_id") == da.MODEL_V2:
-            context["nav_subtitle"] = "SWEMLv2.0 SWE Predictions"  # V2 grid is not 1-km
         context["date_picker"] = date_picker
         context['model_id'] = model_id
         context['region_id'] = region_id
-        # development-only navigation to the verified sample cells; empty unless DEBUG and the dev data are configured
-        context['native_plot_cells'] = native_ts.supported_cells(settings.DEBUG) if request.GET.get("model_id") == da.MODEL_UTAH_NWM else []
-        context['native_plot_nav'] = native_ts.navigation_cells(settings.DEBUG) if request.GET.get("model_id") == da.MODEL_UTAH_NWM else []
-        context['native_utah'] = bool(request.GET.get("model_id") == da.MODEL_UTAH_NWM and da.utah_nwm_available(settings.DEBUG))
-        if context['native_utah']:  # the heading date comes from the configured file, never from template text
-            day = datetime.date.fromisoformat(str(da.utah_nwm_available(settings.DEBUG)[1]))
+        context['native_utah'] = bool(dataset)
+        context['public_mode'] = datasets.public_mode()
+        context['native_plot_cells'], context['native_plot_nav'] = [], []
+        if dataset:
+            package = dataset if datasets.public_mode() else None
+            context['native_plot_cells'] = native_ts.supported_cells(settings.DEBUG, package)
+            context['native_plot_nav'] = native_ts.navigation_cells(settings.DEBUG, package)
+            day = datetime.date.fromisoformat(dataset['date'])  # the heading date is the dataset's, never template text
             context['native_date'] = f"{day:%B} {day.day}, {day.year}"
+            context['native_members'] = dataset['members']
             context['nav_subtitle'] = f"Utah 1-km SWE, {context['native_date']} (experimental)"
-        # the historical sample shortcuts (Plot buttons) do not apply to the one-date native Utah product
-        context['dev_sample_cells'] = [] if context['native_utah'] else ens_source.verified_sample_cells(settings.DEBUG)
+        elif is_utah:
+            context['nav_subtitle'] = "Utah 1-km SWE: no data for this date"
+        elif self.get_model_id(request) == da.MODEL_V2:
+            context["nav_subtitle"] = "SWEMLv2.0 SWE Predictions"  # V2 grid is not 1-km
+        # historical sample shortcuts: development only, and never beside the Utah product
+        context['dev_sample_cells'] = ([] if is_utah or datasets.public_mode()
+                                       else ens_source.verified_sample_cells(settings.DEBUG))
 
         return context
 
@@ -162,7 +179,7 @@ class swe(MapLayout):
     UTAH_EXTENT = [-114.05, 36.99, -109.04, 42.01]
 
     def build_map_extent_and_view(self, request, *args, **kwargs):
-        if request.GET.get("model_id") == da.MODEL_UTAH_NWM and da.utah_nwm_available(settings.DEBUG):
+        if self.get_model_id(request) == da.MODEL_UTAH_NWM:
             return MVView(projection="EPSG:4326", extent=self.UTAH_EXTENT, maxZoom=self.max_zoom,
                           minZoom=self.min_zoom), self.UTAH_EXTENT
         return super().build_map_extent_and_view(request, *args, **kwargs)
@@ -175,14 +192,19 @@ class swe(MapLayout):
         layer_groups = []
         try:
             # http request for user inputs
-            model_id = request.GET.get("model_id") or da.MODEL_V1
+            model_id = self.get_model_id(request)
             region_id = request.GET.get("region_id")
             date = self.get_requested_date(request)
 
+            if datasets.public_mode() and model_id != da.MODEL_UTAH_NWM:
+                raise da.InvalidRequest("This public viewer provides only the Utah native NWM 1-km datasets.")
             if model_id == da.MODEL_UTAH_NWM:
-                native = da.dev_utah_nwm_file(settings.DEBUG)
-                if not native:
-                    raise da.DataUnavailable("The experimental Utah NWM product is not configured.")
+                available = datasets.utah_datasets(settings.DEBUG)
+                dataset = available.get(date)
+                if not dataset:
+                    listed = ", ".join(sorted(available)) or "none"
+                    raise da.InvalidRequest(f"No approved Utah prediction is available for {date}. "
+                                            f"Available dates: {listed}.")
                 layer_name = da.UTAH_NWM_LAYER_NAME
                 file_path, local = None, None
             else:
@@ -190,7 +212,7 @@ class swe(MapLayout):
                 local = da.dev_local_v2_file(settings.DEBUG) if model_id == da.MODEL_V2 else None
             if model_id == da.MODEL_UTAH_NWM:
                 # published values are used exactly as exported; native string ids are preserved
-                swe_geojson = da.read_local_native_geojson(native[0])
+                swe_geojson = da.read_local_native_geojson(dataset["geojson"])
                 # the experimental/one-date disclosure is shown in the sidebar panel, not in a banner over the popup
             elif local and local[1] == date:
                 log.warning("Using local development SWEMLv2.0 file %s for %s", local[0].name, date)
@@ -225,7 +247,8 @@ class swe(MapLayout):
                 layer_variable="swe",
                 visible=True,
                 selectable=True,
-                plottable=(model_id != da.MODEL_UTAH_NWM or bool(native_ts.supported_cells(settings.DEBUG))),  # native: only with a validated sampled-date package; the page hides Plot for other cells
+                plottable=(model_id != da.MODEL_UTAH_NWM or bool(native_ts.supported_cells(
+                    settings.DEBUG, dataset if datasets.public_mode() else None))),  # native: only with a validated sampled-date package; the page hides Plot for other cells
                 show_legend=True,
                 # popup only: constant descriptive fields are shown once in the side panel, not in every popup
                 excluded_properties=(["x", "y", "date", "model", "grid", "viirs_policy", "swe_cm_std"]
@@ -294,11 +317,19 @@ class swe(MapLayout):
         if not isinstance(feature_props, dict) or not isinstance(layer_data, dict):
             return invalid
 
+        if datasets.public_mode() and layer_name != da.UTAH_NWM_LAYER_NAME:
+            return invalid  # nothing in public mode may reach S3 or development files
+
         if layer_name == da.UTAH_NWM_LAYER_NAME:
             # One prediction date only: there is no time series, and native ids are never sent to the legacy plots.
             native_id = str(feature_props.get("geoid", ""))
+            package = None
+            if datasets.public_mode():
+                package = datasets.load_datasets().get(str(layer_data.get("popup_title")))
+                if not package:
+                    return invalid
             try:
-                return native_ts.plot_for_cell(settings.DEBUG, native_id)
+                return native_ts.plot_for_cell(settings.DEBUG, native_id, package)
             except ens_source.NoSampleData:
                 return da.native_plot_response(feature_props, layer_data.get("popup_title"))
             except ens_source.SourceError as e:
