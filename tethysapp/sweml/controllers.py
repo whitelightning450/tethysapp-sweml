@@ -1,5 +1,4 @@
 import datetime
-import io
 import json
 import logging
 import pandas as pd
@@ -12,10 +11,11 @@ from django.utils.safestring import mark_safe
 from .app import Sweml as app
 import geopandas as gpd
 # Gizmos
-from tethys_sdk.gizmos import DatePicker, SelectInput
+from tethys_sdk.gizmos import DatePicker, SelectInput, MVView
 
 from . import data_access as da
 from . import ensemble_source as ens_source
+from . import native_timeseries as native_ts
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +55,10 @@ class swe(MapLayout):
         error is shown for the date the user chose). With no date, SWEMLv2.0 defaults to its newest available
         date and every other model to today.
         """
+        if request.GET.get("model_id") == da.MODEL_UTAH_NWM:
+            native = da.utah_nwm_available(settings.DEBUG)
+            if native:
+                return native[1]  # the one-date product: only its own date is available
         date = request.GET.get("date")
         if date:
             return date
@@ -95,18 +99,23 @@ class swe(MapLayout):
             da.MODEL_V1: 'SWEMLv1',
             da.MODEL_REGIONAL_V1: 'Regional Snow Model v1.0',
             da.MODEL_V2: 'SWEMLv2',
+            da.MODEL_UTAH_NWM: da.UTAH_NWM_LABEL,
         }
         selected_model_label = model_labels.get(request.GET.get("model_id"), model_labels[da.MODEL_V1])
+
+        model_options = [
+            ('SWEMLv1', 'SWEMLv1.0'),
+            ('Regional Snow Model v1.0', 'SWEML_regionalv1.0'),
+            ('SWEMLv2', 'SWEMLv2.0'),
+        ]
+        if da.utah_nwm_available(settings.DEBUG):  # development-only experimental product
+            model_options.append((da.UTAH_NWM_LABEL, da.MODEL_UTAH_NWM))
 
         model_id = SelectInput(
             display_text='Select Model',
             name='model_id',
             multiple=False,
-            options=[
-                ('SWEMLv1', 'SWEMLv1.0'),
-                ('Regional Snow Model v1.0', 'SWEML_regionalv1.0'),
-                ('SWEMLv2', 'SWEMLv2.0'),
-            ],
+            options=model_options,
             initial=[selected_model_label],
             select2_options={
                 'placeholder': 'Select a model',
@@ -131,11 +140,32 @@ class swe(MapLayout):
         # Call Super
         context = super().get_context(request, *args, **kwargs)
 
+        if request.GET.get("model_id") == da.MODEL_V2:
+            context["nav_subtitle"] = "SWEMLv2.0 SWE Predictions"  # V2 grid is not 1-km
         context["date_picker"] = date_picker
         context['model_id'] = model_id
         context['region_id'] = region_id
+        # development-only navigation to the verified sample cells; empty unless DEBUG and the dev data are configured
+        context['native_plot_cells'] = native_ts.supported_cells(settings.DEBUG) if request.GET.get("model_id") == da.MODEL_UTAH_NWM else []
+        context['native_plot_nav'] = native_ts.navigation_cells(settings.DEBUG) if request.GET.get("model_id") == da.MODEL_UTAH_NWM else []
+        context['native_utah'] = bool(request.GET.get("model_id") == da.MODEL_UTAH_NWM and da.utah_nwm_available(settings.DEBUG))
+        if context['native_utah']:  # the heading date comes from the configured file, never from template text
+            day = datetime.date.fromisoformat(str(da.utah_nwm_available(settings.DEBUG)[1]))
+            context['native_date'] = f"{day:%B} {day.day}, {day.year}"
+            context['nav_subtitle'] = f"Utah 1-km SWE, {context['native_date']} (experimental)"
+        # the historical sample shortcuts (Plot buttons) do not apply to the one-date native Utah product
+        context['dev_sample_cells'] = [] if context['native_utah'] else ens_source.verified_sample_cells(settings.DEBUG)
 
         return context
+
+    # Utah's bounding box in EPSG:4326 [west, south, east, north]; only used to frame the experimental Utah product.
+    UTAH_EXTENT = [-114.05, 36.99, -109.04, 42.01]
+
+    def build_map_extent_and_view(self, request, *args, **kwargs):
+        if request.GET.get("model_id") == da.MODEL_UTAH_NWM and da.utah_nwm_available(settings.DEBUG):
+            return MVView(projection="EPSG:4326", extent=self.UTAH_EXTENT, maxZoom=self.max_zoom,
+                          minZoom=self.min_zoom), self.UTAH_EXTENT
+        return super().build_map_extent_and_view(request, *args, **kwargs)
 
     def compose_layers(self, request, map_view, app_workspace, *args, **kwargs):
         """
@@ -149,27 +179,43 @@ class swe(MapLayout):
             region_id = request.GET.get("region_id")
             date = self.get_requested_date(request)
 
-            file_path, layer_name = da.geojson_location(model_id, date, region_id)
-            local = da.dev_local_v2_file(settings.DEBUG) if model_id == da.MODEL_V2 else None
-            if local and local[1] == date:
+            if model_id == da.MODEL_UTAH_NWM:
+                native = da.dev_utah_nwm_file(settings.DEBUG)
+                if not native:
+                    raise da.DataUnavailable("The experimental Utah NWM product is not configured.")
+                layer_name = da.UTAH_NWM_LAYER_NAME
+                file_path, local = None, None
+            else:
+                file_path, layer_name = da.geojson_location(model_id, date, region_id)
+                local = da.dev_local_v2_file(settings.DEBUG) if model_id == da.MODEL_V2 else None
+            if model_id == da.MODEL_UTAH_NWM:
+                # published values are used exactly as exported; native string ids are preserved
+                swe_geojson = da.read_local_native_geojson(native[0])
+                # the experimental/one-date disclosure is shown in the sidebar panel, not in a banner over the popup
+            elif local and local[1] == date:
                 log.warning("Using local development SWEMLv2.0 file %s for %s", local[0].name, date)
                 swe_geojson = da.read_local_geojson(local[0])
                 messages.info(request, f"Development mode: SWEMLv2.0 {date} is read from a local file, not S3.")
             else:
                 swe_geojson = da.read_geojson(file_path)
 
-            if model_id == da.MODEL_V2:
+            if model_id == da.MODEL_UTAH_NWM:
+                display_name = da.UTAH_NWM_LABEL
+            elif model_id == da.MODEL_V2:
                 # V2 files are used exactly as published; no values are rewritten.
                 display_name = "SWEMLv2.0 SWE"
             else:
                 # this is to get the rounded SWE values
-                gdf = gpd.GeoDataFrame.from_features(swe_geojson["features"])
-                gdf["SWE"] = gdf["SWE"].round(3)
-                gdf["x"] = gdf["x"].round(3)
-                gdf["y"] = gdf["y"].round(3)
+                try:
+                    gdf = gpd.GeoDataFrame.from_features(swe_geojson["features"])
+                    gdf["SWE"] = pd.to_numeric(gdf["SWE"], errors="coerce").round(3)  # invalid stays missing
+                    gdf["x"] = gdf["x"].round(3)
+                    gdf["y"] = gdf["y"].round(3)
 
-                # convert back to geojson
-                swe_geojson = json.loads(gdf.to_json())
+                    # convert back to geojson
+                    swe_geojson = json.loads(gdf.to_json())
+                except (AttributeError, KeyError, TypeError, ValueError) as e:
+                    raise da.DataFormatError(f"{file_path} could not be converted: {type(e).__name__}")
                 display_name = "SWE 1-km"
 
             swe_layer = self.build_geojson_layer(
@@ -179,8 +225,11 @@ class swe(MapLayout):
                 layer_variable="swe",
                 visible=True,
                 selectable=True,
-                plottable=True,
+                plottable=(model_id != da.MODEL_UTAH_NWM or bool(native_ts.supported_cells(settings.DEBUG))),  # native: only with a validated sampled-date package; the page hides Plot for other cells
                 show_legend=True,
+                # popup only: constant descriptive fields are shown once in the side panel, not in every popup
+                excluded_properties=(["x", "y", "date", "model", "grid", "viirs_policy", "swe_cm_std"]
+                                     if model_id == da.MODEL_UTAH_NWM else None),
             )
 
             # Create layer groups
@@ -207,7 +256,7 @@ class swe(MapLayout):
             messages.error(request, mark_safe(message))
         except da.DataAccessError as e:
             log.error("SWE data access failed: %s", e)
-            messages.error(request, da.ACCESS_ERROR_MESSAGE)
+            messages.error(request, e.user_message)
         except da.DataFormatError as e:
             log.error("SWE data has an unexpected format: %s", e)
             messages.error(request, "The SWE data for the selected date has an unexpected format.")
@@ -240,16 +289,30 @@ class swe(MapLayout):
             str, list<dict>, dict: plot title, data series, and layout options, respectively.
         """
 
-        # Get the feature id
-        x = feature_props.get("x")
-        y = feature_props.get("y")
-        date = datetime.datetime.strptime(layer_data["popup_title"], "%Y-%m-%d")
-        if date.month >= 10:
-            start_date = pd.to_datetime(datetime.date(date.year, 10, 1))
-            end_date = pd.to_datetime(datetime.date(date.year + 1, 9, 30))
-        else:
-            start_date = pd.to_datetime(datetime.date(date.year - 1, 10, 1))
-            end_date = pd.to_datetime(datetime.date(date.year, 9, 30))
+        # everything below comes from the browser: validate it before it reaches a title, a file or an S3 key
+        invalid = "The plot request for this cell is not valid.", [], {"yaxis": {"title": "SWE"}}
+        if not isinstance(feature_props, dict) or not isinstance(layer_data, dict):
+            return invalid
+
+        if layer_name == da.UTAH_NWM_LAYER_NAME:
+            # One prediction date only: there is no time series, and native ids are never sent to the legacy plots.
+            native_id = str(feature_props.get("geoid", ""))
+            try:
+                return native_ts.plot_for_cell(settings.DEBUG, native_id)
+            except ens_source.NoSampleData:
+                return da.native_plot_response(feature_props, layer_data.get("popup_title"))
+            except ens_source.SourceError as e:
+                log.error("Native Utah time-series problem: %s", e)
+                return "The native Utah time-series data could not be used.", [], {"yaxis": {"title": "SWE"}}
+
+        try:
+            y, x = da.point_coordinates(feature_props)
+            year = da.water_year_start(layer_data.get("popup_title"))
+        except da.InvalidRequest as e:
+            log.warning("Rejected plot request: %s", e)
+            return invalid
+        start_date = pd.to_datetime(datetime.date(year, 10, 1))
+        end_date = pd.to_datetime(datetime.date(year + 1, 9, 30))
 
         if layer_name == da.V2_LAYER_NAME:
             # V2 buckets hold daily map GeoJSON only. A per-cell ensemble comes solely from the development-only
@@ -268,45 +331,35 @@ class swe(MapLayout):
             return (f"No point time series is available for SWEMLv2.0 at Lat: {y:.3f} Lon: {x:.3f}", [],
                     {"yaxis": {"title": "SWE"}})
 
-        # SWE
-        if "SWE" in layer_name:
-            layout = {"yaxis": {"title": "SWE 1-km in inches"}}
+        # SWE (V1 and regional V1 point series)
+        try:
+            file_path = da.point_csv_key(layer_name, year, y, x)
+        except da.InvalidRequest as e:
+            log.warning("Rejected plot request: %s", e)
+            return invalid
+        layout = {"yaxis": {"title": "SWE 1-km in inches"}}
+        try:
+            df = da.parse_point_csv(da.read_object_bytes(file_path))
+        except (da.DataUnavailable, da.DataAccessError) as e:
+            log.warning("No point time series: %s", e)
+            return da.point_failure_title(e, y, x), [], layout
+        except da.DataFormatError as e:
+            log.error("Point time series %s: %s", file_path, e)
+            return "The point data for this cell has an unexpected format.", [], layout
 
-            # S3 path for csv files
-            if layer_name == da.V1_LAYER_NAME:
-                csv_directory = da.V1_CSV_PREFIX
-            else:
-                region_id = layer_name[4:]
-                year = start_date.year
-                csv_directory = f"SWEMLv1Regional/{region_id}/{year}/Data/csv"
+        if layer_name == da.V1_LAYER_NAME:
+            mask = (df["date"] > start_date) & (df["date"] <= end_date)
+            df = df.loc[mask]
+        time_col = df.iloc[:, 0]
+        swe_col = df.iloc[:, 1]
+        data = [
+            {
+                "name": "SWE",
+                "mode": "lines",
+                "x": time_col.tolist(),
+                "y": [None if pd.isna(v) else v for v in swe_col.tolist()],  # gaps, never zero
+                "line": {"width": 2, "color": "blue"},
+            },
+        ]
 
-            file = f"swe_1000m_{y:.3f}_{x:.3f}.csv"
-            file_path = f"{csv_directory}/{file}"
-            try:
-                file_content = io.BytesIO(da.read_object_bytes(file_path))
-            except da.DataUnavailable as e:
-                log.warning("No point time series: %s", e)
-                return da.point_failure_title(e, y, x), [], layout
-            except da.DataAccessError as e:
-                log.error("Point time series access failed: %s", e)
-                return da.point_failure_title(e, y, x), [], layout
-
-            # Parse with Pandas
-            df = pd.read_csv(file_content)
-            df.date = pd.to_datetime(df.date)
-            if layer_name == da.V1_LAYER_NAME:
-                mask = (df["date"] > start_date) & (df["date"] <= end_date)
-                df = df.loc[mask]
-            time_col = df.iloc[:, 0]
-            swe_col = df.iloc[:, 1]
-            data = [
-                {
-                    "name": "SWE",
-                    "mode": "lines",
-                    "x": time_col.tolist(),
-                    "y": swe_col.tolist(),
-                    "line": {"width": 2, "color": "blue"},
-                },
-            ]
-
-            return f"SWE at Lat: {y:.3f} Lon: {x:.3f}", data, layout
+        return f"SWE at Lat: {y:.3f} Lon: {x:.3f}", data, layout

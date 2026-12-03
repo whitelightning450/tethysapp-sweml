@@ -11,6 +11,10 @@
 {% block scripts %}
   {{ block.super }}
   <script src="{% static 'sweml/js/map.js' %}" type="text/javascript"></script>
+  {% if dev_sample_cells %}
+    {{ dev_sample_cells|json_script:"dev-sample-cells" }}
+    <script src="{% static 'sweml/js/dev_samples.js' %}" type="text/javascript"></script>
+  {% endif %}
 {% endblock %}
 
 {% block after_nav_header %}
@@ -27,6 +31,44 @@
         </a>
     </span>
 </form>
+{% if native_utah %}
+  <div id="native-utah-panel" style="margin-top:10px">
+    {% if native_plot_nav %}
+    <p style="margin-bottom:4px"><strong>Explore SWE Over Time</strong><br>
+       <small>Four example cells (orange rings on the map) have predictions on several 2013 dates. Pick one, then click Plot.</small></p>
+    <div id="native-time-buttons"></div>
+    <p id="native-time-status" style="margin-top:4px"></p>
+    {{ native_plot_nav|json_script:"native-plot-nav" }}
+    {% endif %}
+    <p style="margin-bottom:4px"><strong>Go to:</strong></p>
+    <div id="native-region-buttons"></div>
+    <label for="native-stat-select" style="margin-top:6px">Map shows:</label>
+    <select id="native-stat-select" class="form-control">
+      <option value="mean">Ensemble mean SWE</option>
+      <option value="median">Ensemble median SWE</option>
+      <option value="min">Minimum member SWE</option>
+      <option value="max">Maximum member SWE</option>
+      <option value="spread">Model spread (max minus min)</option>
+    </select>
+    <div style="margin-top:10px">
+    <p><strong>Utah snow water equivalent (SWE), 1-km cells, {{ native_date }} (experimental).</strong><br>
+       Historical machine-learning estimates from 12 models. Select a 1-km cell to explore how much water is stored in
+       the snowpack. This is not a current snow measurement, and the data is read from a local development file.</p>
+    <p>Cells without a prediction are not drawn; excluded cells are not necessarily snow-free. Model spread is disagreement among the
+       models, not a confidence interval.</p>
+    </div>
+    <p style="margin-top:8px"><strong>Selected cell</strong> (click a 1-km cell):</p>
+    <div id="native-cell-info">None selected.</div>
+    {{ native_plot_cells|json_script:"native-plot-cells" }}
+  </div>
+{% endif %}
+{% if dev_sample_cells %}
+  <div id="dev-sample-panel" style="margin-top:10px">
+    <p><strong>Development only:</strong> go to a verified sample cell, then click <em>Plot</em> in its popup.</p>
+    <div id="dev-sample-buttons"></div>
+    <p id="dev-sample-status" style="margin-top:6px"></p>
+  </div>
+{% endif %}
 {% endblock %}
 
 

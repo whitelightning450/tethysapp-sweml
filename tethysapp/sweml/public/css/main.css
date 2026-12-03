@@ -36,3 +36,27 @@
  #region-id-div{
     display:none;
  }
+/* native Utah product: keep the legend off the middle of the map so it never covers southern Utah */
+#legend.legend-native {
+    left: 10px;
+    transform: none;
+}
+
+/* ring marking the four cells that have multi-date predictions; it never captures clicks */
+.ts-ring {
+    width: 26px; height: 26px; border: 4px solid #ff8c00; border-radius: 50%;
+    box-shadow: 0 0 0 2px #ffffff, 0 0 6px 2px rgba(0, 0, 0, 0.45); pointer-events: none;
+}
+.ts-ring-swatch {
+    display: inline-block; width: 12px; height: 12px; border: 3px solid #ff8c00; border-radius: 50%; vertical-align: middle;
+    box-shadow: 0 0 0 1px #ffffff;
+}
+#legend-timeseries-key { margin-top: 6px; font-size: 12px; }
+
+/* compact rows so every native-cell statistic is visible without scrolling (Tethys caps the popup at 250px) */
+#properties-popup-content { width: 330px; max-height: 420px; }
+#properties-popup-content .table td { padding: 2px 8px; font-size: 14px; }
+
+/* this app adds no footer actions; Tethys would otherwise leave an empty coloured bar under the map */
+#app-actions { display: none !important; }  /* app_base sets flex with higher specificity */
+#app-content-wrapper #app-content { padding-bottom: 0 !important; }  /* the space the hidden footer reserved */
