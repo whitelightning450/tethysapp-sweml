@@ -60,3 +60,14 @@
 /* this app adds no footer actions; Tethys would otherwise leave an empty coloured bar under the map */
 #app-actions { display: none !important; }  /* app_base sets flex with higher specificity */
 #app-content-wrapper #app-content { padding-bottom: 0 !important; }  /* the space the hidden footer reserved */
+
+/* narrow screens: the sidebar is closed, so the map itself must say which date this is, and the legend must fit */
+#native-date-badge { display: none; }
+@media (max-width: 768px) {
+  #native-date-badge {
+    display: block; position: fixed; top: 58px; left: 108px; right: 52px; z-index: 900; padding: 4px 8px;
+    background: rgba(255, 255, 255, 0.92); border: 1px solid #333; font-size: 12px; font-weight: bold; text-align: center;
+  }
+  #legend, #legend.legend-native { left: 8px; right: 8px; transform: none; }
+  #legend-color-ramp { width: 100%; }
+}
