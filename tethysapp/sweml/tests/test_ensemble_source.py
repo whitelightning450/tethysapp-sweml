@@ -135,3 +135,63 @@ def test_csv_files_are_ignored_by_git_check():
     import subprocess
     tracked = subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True).stdout.split()
     assert [t for t in tracked if t.lower().endswith((".csv", ".parquet", ".geojson"))] == []
+
+
+def test_sequential_runs_plot_and_report_provenance(files):
+    mapping, members = files
+    rows = member_rows(days=("2025-10-01", "2025-10-02", "2025-10-03"))
+    rows["run_id"] = rows["date"].map({"2025-10-01": "run-A", "2025-10-02": "run-A", "2025-10-03": "run-B"})
+    rows.to_csv(members, index=False)
+    title, data, layout = src.plot_for_geoid((mapping, members), "10")
+    [block] = layout["annotations"]  # one block, so notes cannot overlap each other
+    assert all(len(line) <= 135 for line in block["text"].split("<br>")) and layout["margin"]["b"] >= 200
+    assert block["y"] < layout["legend"]["y"] and block["yanchor"] == "top"
+    note = block["text"].replace("<br>", " ")
+    assert "run-A (2025-10-01 to 2025-10-02)" in note and "run-B (2025-10-03 to 2025-10-03)" in note
+    assert "No ground-truth accuracy evaluation has been done." in note and "not a confidence interval" in note
+    assert len(next(d for d in data if d["name"] == "Median")["x"]) == 274
+
+
+def test_conflicting_runs_within_a_date_raise_source_error(files):
+    mapping, members = files
+    rows = member_rows()
+    rows.loc[0, "run_id"] = "other-run"
+    rows.to_csv(members, index=False)
+    with pytest.raises(src.SourceError):
+        src.plot_for_geoid((mapping, members), "10")
+
+
+# ---- development-only sample cell navigation (server-side gating; synthetic mapping files) ----
+
+def sample_mapping(path, overrides=None):
+    rows = {c["geoid"]: c["cell_id"] for c in src.SAMPLE_CELLS}
+    rows.update(overrides or {})
+    pd.DataFrame({"geoid": list(rows), "cell_id": list(rows.values())}).to_csv(path, index=False)
+
+
+def test_sample_cells_listed_only_when_verified_by_mapping(files):
+    mapping, _ = files
+    sample_mapping(mapping)
+    cells = src.verified_sample_cells(True)
+    assert [c["geoid"] for c in cells] == ["121414", "141041", "7758"]
+    assert cells[0]["cell_id"] == "750M_38.135505_-119.499367" and cells[2]["lat"] == 42.55177
+
+
+def test_sample_cells_hidden_without_debug_or_config(files, monkeypatch):
+    sample_mapping(files[0])
+    assert src.verified_sample_cells(False) == []
+    monkeypatch.delenv(src.MAPPING_ENV)
+    assert src.verified_sample_cells(True) == []
+
+
+def test_sample_cell_dropped_when_mapping_disagrees_or_is_missing(files):
+    mapping, _ = files
+    sample_mapping(mapping, {"141041": "750M_wrong"})
+    assert [c["geoid"] for c in src.verified_sample_cells(True)] == ["121414", "7758"]
+    pd.DataFrame({"geoid": ["121414"], "cell_id": ["750M_38.135505_-119.499367"]}).to_csv(mapping, index=False)
+    assert [c["geoid"] for c in src.verified_sample_cells(True)] == ["121414"]
+
+
+def test_sample_cells_empty_for_unusable_configuration(files, monkeypatch):
+    monkeypatch.setenv(src.MAPPING_ENV, "relative.csv")
+    assert src.verified_sample_cells(True) == []

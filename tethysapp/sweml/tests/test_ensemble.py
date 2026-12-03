@@ -148,7 +148,8 @@ def test_long_to_wide_shape_and_values():
     wide, meta = en.members_long_to_wide(long_rows(), expected_members=12, cell_id="c1")
     assert wide.shape == (2, 12) and wide.columns[0] == "HOO 2013" and wide.columns[-1] == "HOO 2024"
     assert wide.iloc[0].tolist() == [float(m) for m in range(12)]
-    assert meta["members_present"] == 12 and meta["run_id"] == "synthetic"
+    assert meta["members_present"] == 12
+    assert meta["runs"] == [{"run_id": "synthetic", "first_date": "2025-10-01", "last_date": "2025-10-02", "n_dates": 2}]
 
 
 @pytest.mark.parametrize("make", [
@@ -157,6 +158,7 @@ def test_long_to_wide_shape_and_values():
     lambda: pd.concat([long_rows(cell="c1"), long_rows(cell="c2")]),
     lambda: long_rows(units="in"),
     lambda: pd.concat([long_rows(), long_rows().assign(run_id="other")]),
+    lambda: long_rows().assign(run_id=lambda d: d.run_id.where(d.index != 3, "other")),  # one member, other run
     lambda: pd.concat([long_rows(), long_rows().iloc[:1]]),
     lambda: long_rows(n_members=13),
 ])
@@ -202,3 +204,30 @@ def test_complete_ensemble_has_no_incomplete_marker():
     wide, _ = en.members_long_to_wide(long_rows())
     data, _, summary = en.build_ensemble_traces(wide, START, END, expected_members=12)
     assert summary["incomplete_days"] == [] and all(d["mode"] == "lines" for d in data)
+
+
+def sequential_runs():
+    rows = long_rows(days=("2025-10-01", "2025-10-02", "2025-10-03"))
+    rows["run_id"] = rows["date"].map({"2025-10-01": "run-A", "2025-10-02": "run-A", "2025-10-03": "run-B"})
+    return rows
+
+
+def test_sequential_runs_with_different_ids_are_accepted_and_recorded():
+    wide, meta = en.members_long_to_wide(sequential_runs())
+    assert wide.shape == (3, 12)
+    assert meta["runs"] == [
+        {"run_id": "run-A", "first_date": "2025-10-01", "last_date": "2025-10-02", "n_dates": 2},
+        {"run_id": "run-B", "first_date": "2025-10-03", "last_date": "2025-10-03", "n_dates": 1}]
+
+
+def test_values_are_not_altered_by_run_handling():
+    rows = sequential_runs()
+    wide, _ = en.members_long_to_wide(rows)
+    assert wide.loc["2025-10-03"].tolist() == rows[rows.date == "2025-10-03"].sort_values("hoo_year").swe_cm.tolist()
+
+
+def test_mixed_pipeline_versions_still_rejected():
+    rows = sequential_runs()
+    rows.loc[rows.date == "2025-10-03", "pipeline_ver"] = "v1"
+    with pytest.raises(en.EnsembleDataError):
+        en.members_long_to_wide(rows)

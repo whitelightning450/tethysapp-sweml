@@ -22,6 +22,19 @@ EXPECTED_MEMBERS = 12
 START, END = "2025-10-01", "2026-07-01"  # display window, inclusive
 PLOT_UNITS = "cm"  # stored units; shown without conversion (use en.convert_swe(..., "inches") to change)
 
+PROVENANCE_NOTE = ("Operational ensemble time series from earlier pipeline runs; the April 15 map uses corrected VIIRS "
+                   "masking, so values can differ. No ground-truth accuracy evaluation has been done.")
+
+# The three cells CHPC validated for development. Offered in the map only when the mapping CSV agrees (see below).
+SAMPLE_CELLS = (
+    {"label": "Sierra Nevada", "geoid": "121414", "cell_id": "750M_38.135505_-119.499367",
+     "lat": 38.135505, "lon": -119.499367},
+    {"label": "Colorado Rockies", "geoid": "141041", "cell_id": "750M_39.041506_-106.962899",
+     "lat": 39.041506, "lon": -106.962899},
+    {"label": "Oregon", "geoid": "7758", "cell_id": "750M_42.55177_-120.772704",
+     "lat": 42.55177, "lon": -120.772704},
+)
+
 _GEOID_RE = re.compile(r"^\d{1,7}$")
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -97,7 +110,30 @@ def plot_for_geoid(sources, geoid):
             en.convert_swe(wide, PLOT_UNITS), START, END, units=PLOT_UNITS, expected_members=EXPECTED_MEMBERS)
     except en.EnsembleDataError as e:
         raise SourceError(str(e))
-    layout["annotations"][0]["text"] += f" Run {meta['run_id']}."
+    runs = "; ".join(f"{r['run_id']} ({r['first_date']} to {r['last_date']})" for r in meta["runs"])
+    layout["annotations"][0]["text"] += f" Pipeline runs: {runs}."
+    en.stack_notes(layout, [PROVENANCE_NOTE])
     title = (f"SWEMLv2 ensemble, {meta['members_present']} of {EXPECTED_MEMBERS} models "
              f"(cell {cell_id}; {summary['days_with_all_models']} of {summary['n_days']} days complete)")
     return title, data, layout
+
+
+def verified_sample_cells(debug):
+    """
+    Sample cells for the development navigation panel: [] unless the dev sources are configured and debug is on, and
+    only those whose geoid the mapping CSV resolves to the expected cell_id (selection is by geoid, never by x/y).
+    """
+    try:
+        sources = configured_sources(debug)
+        if not sources:
+            return []
+        verified = []
+        for cell in SAMPLE_CELLS:
+            try:
+                if lookup_cell_id(sources[0], cell["geoid"]) == cell["cell_id"]:
+                    verified.append(dict(cell))
+            except NoSampleData:
+                continue
+        return verified
+    except SourceError:
+        return []
