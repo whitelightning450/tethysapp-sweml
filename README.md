@@ -31,6 +31,9 @@ AWS credentials come from the standard AWS chain. Never commit them.
 | Variable | Purpose |
 |---|---|
 | `SWEML_BUCKET_NAME` | S3 bucket (default `national-snow-model`) |
+| `SWEML_AWS_ACCESS_KEY_ID`, `SWEML_AWS_SECRET_ACCESS_KEY` | Keys for reading the bucket; when both are set they win over everything below |
+| `SWEML_S3_READER_ROLE_ARN` | Role to assume for reading the bucket (the CIROH portal sets it); unset uses the credentials as they are |
+| `SWEML_S3_READER_EXTERNAL_ID` | ExternalId for that role, if its trust policy requires one |
 | `SWEML_V2_GEOJSON_PREFIX` | Prefix of SWEMLv2.0 daily maps, named `SWE_<YYYY-MM-DD>.geojson` |
 
 The following are ignored unless Tethys `DEBUG` is on. Files stay outside the repository.

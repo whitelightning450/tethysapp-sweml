@@ -4,6 +4,8 @@ S3 access and model-specific data locations for the SWEML app.
 This module has no Django/Tethys imports so it can be unit tested on its own. Credentials are never read from
 source: boto3's standard provider chain (AWS_PROFILE, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, ~/.aws/credentials)
 is used, with the legacy AWSaccessKeys.csv only as a last resort when the chain finds nothing.
+SWEML_AWS_ACCESS_KEY_ID/SWEML_AWS_SECRET_ACCESS_KEY, when both are set, come first; otherwise, when
+SWEML_S3_READER_ROLE_ARN is set, the session reads as that role, assumed from the chain's credentials.
 """
 import datetime
 import io
@@ -17,9 +19,14 @@ from pathlib import Path
 
 import boto3
 import pandas as pd
+from botocore.client import Config
+from botocore.credentials import DeferredRefreshableCredentials
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError, PartialCredentialsError, ProfileNotFound
+from botocore.session import get_session
 
 log = logging.getLogger(__name__)
+
+_STS_CONFIG = Config(connect_timeout=5, read_timeout=10, retries={"max_attempts": 2, "mode": "standard"})
 
 BUCKET_NAME = os.environ.get("SWEML_BUCKET_NAME", "national-snow-model")
 
@@ -79,7 +86,41 @@ class DataFormatError(Exception):
     """The object exists but does not have the expected structure."""
 
 
+def _assumed_role_session(role_arn):
+    """A session reading as role_arn, renewing its credentials before they expire (the app runs for weeks)."""
+    external_id = os.environ.get("SWEML_S3_READER_EXTERNAL_ID")
+
+    def assume():
+        kwargs = dict(RoleArn=role_arn, RoleSessionName="sweml-national-snow-model", DurationSeconds=3600)
+        if external_id:
+            kwargs["ExternalId"] = external_id
+        sts = boto3.client("sts", region_name=os.environ.get("AWS_REGION", "us-east-1"), config=_STS_CONFIG)
+        try:
+            creds = sts.assume_role(**kwargs)["Credentials"]
+        except Exception:
+            log.error("SWEML could not assume %s (external_id set: %s)", role_arn, bool(external_id), exc_info=True)
+            raise
+        return {
+            "access_key": creds["AccessKeyId"],
+            "secret_key": creds["SecretAccessKey"],
+            "token": creds["SessionToken"],
+            "expiry_time": creds["Expiration"].isoformat(),
+        }
+
+    botocore_session = get_session()
+    botocore_session._credentials = DeferredRefreshableCredentials(refresh_using=assume, method="sts-assume-role")
+    return boto3.Session(botocore_session=botocore_session)
+
+
 def get_credentialed_session():
+    # Keys given for this app win (the CIROH portal's documented fallback), then its cross-account reader role.
+    key_id = os.environ.get("SWEML_AWS_ACCESS_KEY_ID")
+    secret = os.environ.get("SWEML_AWS_SECRET_ACCESS_KEY")
+    if key_id and secret:
+        return boto3.Session(aws_access_key_id=key_id, aws_secret_access_key=secret)
+    role_arn = os.environ.get("SWEML_S3_READER_ROLE_ARN")
+    if role_arn:
+        return _assumed_role_session(role_arn)
     session = boto3.Session()
     if session.get_credentials() is not None:
         return session

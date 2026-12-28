@@ -196,3 +196,25 @@ def test_point_series_missing_object_and_access_failure_give_different_safe_mess
 def test_point_failure_title_is_access_message_for_any_access_error():
     assert da.point_failure_title(da.DataAccessError("x"), 1.0, 2.0) == da.ACCESS_ERROR_MESSAGE
     assert da.point_failure_title(da.DataUnavailable("x"), 1.0, 2.0).startswith("No Data Found")
+
+
+@mock_aws
+def test_reads_as_the_reader_role_when_one_is_set(monkeypatch):
+    monkeypatch.setenv("SWEML_S3_READER_ROLE_ARN", "arn:aws:iam::123456789012:role/ciroh-portal-s3-reader")
+    put("some/key.json", b"{}")
+
+    arn = da.get_credentialed_session().client("sts").get_caller_identity()["Arn"]
+
+    assert arn.endswith(":assumed-role/ciroh-portal-s3-reader/sweml-national-snow-model")
+    assert da.read_object_bytes("some/key.json") == b"{}"
+
+
+@mock_aws
+def test_app_keys_win_over_the_reader_role(monkeypatch):
+    monkeypatch.setenv("SWEML_AWS_ACCESS_KEY_ID", "app-key")
+    monkeypatch.setenv("SWEML_AWS_SECRET_ACCESS_KEY", "app-secret")
+    monkeypatch.setenv("SWEML_S3_READER_ROLE_ARN", "arn:aws:iam::123456789012:role/ciroh-portal-s3-reader")
+
+    creds = da.get_credentialed_session().get_credentials()
+
+    assert (creds.access_key, creds.secret_key) == ("app-key", "app-secret")
